@@ -10,7 +10,9 @@ Gating keeps recursion from exploding:
 - reducing codecs (base64/hex/...) recurse when the result scores >= threshold;
 - conditional transforms (rot-n/rot47/atbash/reverse/xor) recurse only on real
   evidence: a flag prefix appears, the English score clearly improves, or the
-  output enters a stricter charset class (e.g. rot13 turning [0-9n-s] into hex).
+  output enters a stricter charset class (e.g. rot13 turning [0-9n-s] into hex);
+- a conditional transform family never follows itself (rot then rot is one rot);
+- generic `word{...}` candidates only come from chains of reducing codecs.
 """
 
 from __future__ import annotations
@@ -45,8 +47,12 @@ def _too_dull(data: bytes) -> bool:
 
 @dataclasses.dataclass
 class _State:
+    base_len: int = 0  # provenance entries before the decode chain starts
     ops: int = 0
     visited: set = dataclasses.field(default_factory=set)
+
+    def chain(self, prov: list[str]) -> list[str]:
+        return prov[self.base_len:]
 
 
 class DecodeEngine:
@@ -90,7 +96,8 @@ class DecodeEngine:
         # A flag may already be literally present.
         self._emit_flags(blob, item, base_provenance)
         # Whole-blob structural codecs (url/quopri/utf16/morse/decimal/binary).
-        self._structural(blob, item, base_provenance, depth=0, state=_State())
+        base = len(base_provenance)
+        self._structural(blob, item, base_provenance, depth=0, state=_State(base_len=base))
         # Each high-purity run with a fresh budget, skipping tokens already tried
         # for this item: the binary handler feeds the raw bytes, three strings
         # passes and the needle windows, which overlap heavily, so without this
@@ -113,7 +120,7 @@ class DecodeEngine:
                         )
                     break
                 self._tok_count[item.sha256] = self._tok_count.get(item.sha256, 0) + 1
-                self._token(token, item, base_provenance, depth=0, state=_State())
+                self._token(token, item, base_provenance, depth=0, state=_State(base_len=base))
         finally:
             self._gpu_keys = None
 
@@ -185,9 +192,11 @@ class DecodeEngine:
     def _emit_candidates(self, data: bytes, item, prov: list[str], score: float) -> None:
         """Emit a decoded finding only for a generic flag-shaped match.
 
-        This keeps the report's lead list meaningful: a random rot/xor output is
-        not reported just for scoring high or containing stray braces. Capped
-        per item so a noisy input cannot flood findings.jsonl.
+        This keeps the report's lead list meaningful: a random output is not
+        reported just for scoring high or containing stray braces. Callers skip
+        chains that went through a rot/xor/atbash style transform, where a
+        `word{...}` shape is chance. Capped per item so a noisy input cannot
+        flood findings.jsonl.
         """
         seen = self._cand_seen.setdefault(item.sha256, set())
         for hit in scan_flags(data, self.ctx.formats):
@@ -247,7 +256,10 @@ class DecodeEngine:
         if depth + 1 > self.max_depth:
             return
         xor_keys = self._gpu_keys.get(hash(token)) if self._gpu_keys is not None else None
-        for variant in classic.conditional_variants(token, xor_max_len=XOR_MAX_LEN, xor_keys=xor_keys):
+        chain = state.chain(prov)
+        prev = chain[-1] if chain else None
+        for variant in classic.conditional_variants(token, xor_max_len=XOR_MAX_LEN, xor_keys=xor_keys,
+                                                    prev=prev):
             state.ops += 1
             if state.ops >= PER_CALL_OPS:
                 return
@@ -278,7 +290,8 @@ class DecodeEngine:
             return
 
         score = score_text(decoded, self._prefix_str())
-        self._emit_candidates(decoded, item, new_prov, score)
+        if not any(classic.family(label) for label in state.chain(new_prov)):
+            self._emit_candidates(decoded, item, new_prov, score)
 
         if depth + 1 > self.max_depth:
             return

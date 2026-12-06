@@ -84,22 +84,47 @@ def xor_brute(data: bytes, keys=None) -> list[Variant]:
 COND_MAX_LEN = 8192  # a Caesar/XOR-wrapped flag is short; skip these on long runs
 
 
-def conditional_variants(data: bytes, xor_max_len: int = 2048, xor_keys=None) -> list[Variant]:
+def family(label: str | None) -> str | None:
+    """Transform family of a provenance label, or None for anything else.
+
+    Two transforms of one family in a row collapse into a single one (rot a then
+    rot b is rot a+b, xor a then xor b is xor a^b) or cancel out (atbash,
+    rot47, reversed), so the engine never applies a family right after itself.
+    """
+    if not label:
+        return None
+    if label in ("rot47", "atbash", "reversed"):
+        return label
+    if label.startswith("rot") and label[3:].isdigit():
+        return "rot"
+    if label.startswith("xor:"):
+        return "xor"
+    return None
+
+
+def conditional_variants(data: bytes, xor_max_len: int = 2048, xor_keys=None,
+                         prev: str | None = None) -> list[Variant]:
     """All charset-preserving / conditional transform outputs for a token.
 
     A flag defeated by only a rotation or single-byte XOR is short, so these
     length-preserving transforms are skipped entirely above COND_MAX_LEN (each
     one copies the whole token, and brute-forcing them over a long high-entropy
     run is pure cost). XOR brute is bounded tighter still (amendment A3 keeps the
-    transforms; this only bounds them).
+    transforms; this only bounds them). `prev` is the label of the transform
+    that produced `data`; its family is skipped (see `family`).
     """
     if len(data) > COND_MAX_LEN:
         return []
+    skip = family(prev)
     variants: list[Variant] = []
-    variants.extend(rotations(data))
-    variants.append(Variant("rot47", rot47(data)))
-    variants.append(Variant("atbash", atbash(data)))
-    variants.append(Variant("reversed", data[::-1]))
-    if len(data) <= xor_max_len:
+    if skip != "rot":
+        variants.extend(rotations(data))
+    if skip != "rot47":
+        variants.append(Variant("rot47", rot47(data)))
+    if skip != "atbash":
+        variants.append(Variant("atbash", atbash(data)))
+    if skip != "reversed":
+        variants.append(Variant("reversed", data[::-1]))
+    if skip != "xor" and len(data) <= xor_max_len:
         variants.extend(xor_brute(data, keys=xor_keys))
     return variants
