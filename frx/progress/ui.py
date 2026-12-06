@@ -101,15 +101,18 @@ class ProgressUI:
                 self._flag_values.add(f.value)
                 self._flags.append((f.value, list(getattr(f, "provenance", []))))
 
-    def print_flag(self, value: str) -> None:
-        """Surface a confirmed flag above the live region the instant it lands."""
+    def print_flag(self, value: str, via: str = "") -> None:
+        """Surface a confirmed flag, and how it was found, above the live region."""
         if self._console is not None:
             try:
-                self._console.print(f"[bold green][FLAG][/] {value}")
+                from rich.markup import escape
+
+                tail = f"  [dim]{escape(via)}[/]" if via else ""
+                self._console.print(f"[bold green]\\[FLAG][/] {escape(value)}{tail}")
                 return
             except Exception:
                 pass
-        print(f"[FLAG] {value}")
+        print(f"[FLAG] {value}  {via}".rstrip())
 
     # -- rendering -------------------------------------------------------
     def __rich__(self):

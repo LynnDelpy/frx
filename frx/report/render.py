@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+MAX_CANDIDATES_SHOWN = 25
+
 
 def _load(case_dir: Path) -> list[dict]:
     jsonl = case_dir / "findings.jsonl"
@@ -50,11 +52,48 @@ def _dedupe(items: list[dict]) -> list[dict]:
     return out
 
 
+def _unique_flags(findings: list[dict]) -> list[dict]:
+    """Confirmed flags deduped by value, first hit wins."""
+    seen: set[str] = set()
+    return [f for f in findings if f.get("flag") and not (f["value"] in seen or seen.add(f["value"]))]
+
+
+def _visible_candidates(findings: list[dict], flag_values: set[str]) -> list[dict]:
+    """Unconfirmed candidates deduped by value, minus fragments of confirmed flags.
+
+    A misaligned scan (UTF-16BE read one byte off, say) reports `TF{...}` next
+    to the real `CTF{...}`; that is the same flag, not a new lead.
+    """
+    seen: set[str] = set()
+    out = []
+    for f in findings:
+        if f.get("type") != "flag_candidate":
+            continue
+        v = f["value"]
+        if v in seen or any(v in flag for flag in flag_values):
+            continue
+        seen.add(v)
+        out.append(f)
+    return out
+
+
+def summary(case_dir: Path) -> dict:
+    """Counts behind the end-of-run line: unique flags, shown candidates, extracted files."""
+    findings = _load(Path(case_dir))
+    flags = _unique_flags(findings)
+    extracted = _dedupe([f for f in findings if f.get("type") == "extracted_file"])
+    return {
+        "flags": len(flags),
+        "candidates": len(_visible_candidates(findings, {f["value"] for f in flags})),
+        "extracted": len(extracted),
+    }
+
+
 def render(case_dir: Path) -> str:
     case_dir = Path(case_dir)
     findings = _load(case_dir)
-    flags = [f for f in findings if f.get("flag")]
-    candidates = [f for f in findings if f.get("type") == "flag_candidate"]
+    uniq_flags = _unique_flags(findings)
+    candidates = _visible_candidates(findings, {f["value"] for f in uniq_flags})
     decoded = _dedupe([f for f in findings if f.get("type") == "decoded"])
     extracted = _dedupe([f for f in findings if f.get("type") == "extracted_file"])
     artifacts = _dedupe([f for f in findings if f.get("type") == "artifact" and f.get("severity") == "high"])
@@ -63,10 +102,7 @@ def render(case_dir: Path) -> str:
     lines.append(f"# frx report: {case_dir.name}")
     lines.append("")
 
-    # Confirmed flags, deduped by value, first hit wins.
     lines.append("## Confirmed flags")
-    seen: set[str] = set()
-    uniq_flags = [f for f in flags if not (f["value"] in seen or seen.add(f["value"]))]
     if not uniq_flags:
         lines.append("")
         lines.append("_None._")
@@ -101,12 +137,10 @@ def render(case_dir: Path) -> str:
     if not candidates:
         lines.append("")
         lines.append("_None._")
-    cseen: set[str] = set()
-    for f in candidates:
-        if f["value"] in cseen:
-            continue
-        cseen.add(f["value"])
+    for f in candidates[:MAX_CANDIDATES_SHOWN]:
         lines.append(f"- `{f['value']}`  ·  `{_prov(f)}`")
+    if len(candidates) > MAX_CANDIDATES_SHOWN:
+        lines.append(f"- ... {len(candidates) - MAX_CANDIDATES_SHOWN} more in findings.jsonl")
     lines.append("")
 
     lines.append("## Extracted files")

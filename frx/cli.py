@@ -26,7 +26,7 @@ from .flags.formats import build_formats
 from .flags.needles import generate_needles
 from .progress.log import RunLog
 from .report.findings import Finding, FindingWriter
-from .report.render import write_report
+from .report.render import summary, write_report
 
 
 def _default_case() -> Path:
@@ -72,10 +72,12 @@ def _make_listener(runlog: RunLog, ui):
             # several paths/handlers, which would otherwise flood stdout/run.log.
             seen_flags.add(f.value)
             runlog.line(f"FLAG {f.value}  [{' -> '.join(f.provenance)}]")
+            prov = f.provenance[:-1] if f.provenance and f.provenance[-1] == f.value else f.provenance
+            via = " -> ".join(prov)
             if ui is not None:
-                ui.print_flag(f.value)
+                ui.print_flag(f.value, via)
             else:
-                print(f"[FLAG] {f.value}")
+                print(f"[FLAG] {f.value}  {via}", flush=True)
         if ui is not None:
             ui.on_finding(f)
     return listener
@@ -215,14 +217,15 @@ def cmd_run(args) -> int:
             rc = 130 if budget.reason == "signal" else 0
 
     report = write_report(case_dir)
-    flags_txt = case_dir / "FLAGS.txt"
-    print(f"\nreport: {report}")
-    if flags_txt.is_file() and flags_txt.stat().st_size:
-        print(f"flags:  {flags_txt}")
-        print(flags_txt.read_text().rstrip())
-    else:
-        print("flags:  none confirmed")
+    s = summary(case_dir)
+    print(f"\n{_count(s['flags'], 'flag')}, {_count(s['candidates'], 'candidate')}, "
+          f"{_count(s['extracted'], 'file')} extracted")
+    print(f"report: {report}")
     return rc
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
 def _drive(engine: Engine, ui, console) -> None:
